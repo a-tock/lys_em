@@ -121,6 +121,7 @@ def multislice(pot, tem, probe="TEM", postprocess=None, sum=False, data=None, us
     group = n_local if group is None else min(group, n_local)
     total = ndev * (-(-n_local // group) * group)
     params = jax.tree_util.tree_map(lambda v: jnp.concatenate([v, jnp.repeat(v[:1], total - nparams, axis=0)]), params)
+    params = _place_params(params, mesh, t_r.mode == "pinned")
     params["mask"] = jnp.arange(total) < nparams    # False for padding
 
     spd = sp.asdict()
@@ -130,6 +131,24 @@ def multislice(pot, tem, probe="TEM", postprocess=None, sum=False, data=None, us
     if not sum:
         phi = phi[:nparams]
     return phi.squeeze()
+
+
+def _place_params(params, mesh, pinned):
+    """
+    Place the parameters on the devices (sharded). Their gradients are returned where the gradient of the potential is,
+    so that both can be added (e.g. for a single array of the parameters of the potential and the TEM):
+    on the default device, or on CPU if the slices are pinned, because the potential is then calculated on CPU.
+    """
+    sharding = jax.sharding.NamedSharding(mesh, P(mesh.axis_names[0]))
+    if not pinned:
+        return jax.device_put(params, sharding)    # the gradients are returned to the default device
+    cpu = jax.sharding.SingleDeviceSharding(jax.devices("cpu")[0])
+
+    @jax.custom_vjp
+    def place(x):
+        return jax.device_put(x, sharding)
+    place.defvjp(lambda x: (place(x), None), lambda _, g: (jax.device_put(g, cpu),))
+    return place(params)
 
 
 def _auto_options(sp, chunk, batch, group):
