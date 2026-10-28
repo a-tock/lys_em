@@ -136,8 +136,14 @@ class SlicesMode_test(unittest.TestCase):
         self.assertEqual(len(w), 0)
 
     def test_auto_cpu(self):
-        s, w = self._slices("auto", propagator.HOST_OFFLOAD)
+        s, w = self._slices("auto", propagator.HOST_OFFLOAD, backend="cpu")
         self.assertEqual(s.mode, "device")
+        self.assertEqual(len(w), 0)
+
+    @unittest.skipUnless(propagator.HOST_OFFLOAD, "host offloading requires JAX >= 0.7.1")
+    def test_auto_gpu(self):
+        s, w = self._slices("auto", True, backend="gpu")
+        self.assertEqual(s.mode, "pinned")
         self.assertEqual(len(w), 0)
 
     @unittest.skipUnless(propagator.HOST_OFFLOAD, "host offloading requires JAX >= 0.7.1")

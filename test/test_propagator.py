@@ -212,6 +212,44 @@ class Recompile_test(unittest.TestCase):
         self.assertEqual((interface._phaseToTrans._cache_size(), crystalPotential._calcPhase._cache_size()), sizes)
 
 
+class Memory_test(unittest.TestCase):
+    """
+    Device memory should not depend on the number of slices Nz if chunk is given.
+    It is estimated by the memory analysis of the compiled function.
+    """
+
+    def _temp(self, nz, chunk, pinned=False, grad=False, n=32):
+        """Temporary device memory (bytes) to propagate 2 parameters through nz slices."""
+        mesh = jax.sharding.Mesh(jax.devices()[:1], ("i",))
+        sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(), **({"memory_kind": "pinned_host"} if pinned else {}))
+        t = jax.device_put(jnp.ones((nz, n, n), complex), sharding)
+        phi0, Pk = jnp.ones((2, 1, n, n), complex), jnp.ones((2, n, n), complex)
+        prop = propagator.make_propagator(chunk=chunk, batch=1)
+        f = lambda t: jnp.sum(jnp.abs(prop(phi0, Pk, t)) ** 2)
+        stats = jax.jit(jax.grad(f) if grad else f).lower(t).compile().memory_analysis()
+        if stats is None or not stats.temp_size_in_bytes:
+            self.skipTest("memory analysis is not available")
+        return stats.temp_size_in_bytes
+
+    def test_forward(self):
+        # The slices are processed chunk by chunk, so temporary memory does not depend on Nz.
+        temp = [self._temp(nz, 4) for nz in [8, 32, 128]]
+        self.assertEqual(temp[0], temp[1])
+        self.assertEqual(temp[0], temp[2])
+
+    @unittest.skipUnless(propagator.HOST_OFFLOAD and jax.default_backend() == "gpu", "host offloading on GPU is required")
+    def test_grad_pinned(self):
+        # In the backward pass, the wave functions at the beginning of each chunk and the gradients of the slices
+        # are placed on host, so that device memory is (almost) independent of Nz.
+        # Measured on RTX PRO 4000 (JAX 0.9.2): 37 MiB for Nz = 16, 64, 128 with "pinned", and 61, 133, 229 MiB without.
+        n, slice_bytes = 256, 256 * 256 * 16    # a slice (1 MiB) is much larger than small constant buffers
+        small, large = self._temp(16, 4, True, True, n), self._temp(128, 4, True, True, n)
+        self.assertLess(large - small, slice_bytes)
+        # Without host offloading, device memory increases with Nz (check that this test can detect it).
+        small, large = self._temp(16, 4, False, True, n), self._temp(128, 4, False, True, n)
+        self.assertGreater(large - small, 100 * slice_bytes)
+
+
 class Misc_test(unittest.TestCase):
     path = "test/DataFiles"
 
